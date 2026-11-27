@@ -33,6 +33,15 @@ ctest --test-dir build-host-tests --output-on-failure
 idf.py flash
 ```
 
+### Playkind: the body tells the server
+
+During a conversation the robot reports a stroke on its head (once the hand lets go) and a
+shake to the Playkind gateway, as an MCP notification
+`{"jsonrpc":"2.0","method":"notifications/playkind/body","params":{"event":"pet"}}` (or
+`"shake"`), at most one of each every 4 s (`main/hal/hal_events.cpp`,
+`hal_bridge::report_to_server`). In idle nothing is sent: the robot is not connected then. The
+robot's own reaction (hearts, the shake animation) is unchanged.
+
 ### Full-duplex test build
 
 One robot can run a variant that cancels the speaker's echo on the robot and keeps listening

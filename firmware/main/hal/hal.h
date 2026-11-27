@@ -315,6 +315,7 @@ private:
     void io_expander_init();
     void imu_init();
     void rtc_init();
+    void playkind_events_init();
 };
 
 Hal& GetHAL();

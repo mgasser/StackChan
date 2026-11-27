@@ -64,4 +64,10 @@ uint8_t board_get_speaker_volume();
 
 void app_play_sound(const std::string_view& sound);
 
+/**
+ * Playkind: report a body event ("pet", "shake") to the server as an MCP notification
+ * (`notifications/playkind/body`). Sent only while a conversation is open; dropped otherwise.
+ */
+void report_to_server(const char* event);
+
 }  // namespace hal_bridge

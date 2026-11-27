@@ -151,4 +151,17 @@ void app_play_sound(const std::string_view& sound)
     app.PlaySound(sound);
 }
 
+void report_to_server(const char* event)
+{
+    auto& app  = Application::GetInstance();
+    auto state = app.GetDeviceState();
+    if (state != kDeviceStateListening && state != kDeviceStateSpeaking) {
+        return;  // no conversation: the server would not hear it
+    }
+    std::string payload = R"({"jsonrpc":"2.0","method":"notifications/playkind/body","params":{"event":")";
+    payload += event;
+    payload += R"("}})";
+    app.SendMcpMessage(payload);
+}
+
 }  // namespace hal_bridge
