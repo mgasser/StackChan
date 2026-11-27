@@ -81,8 +81,8 @@ firmware* run in GitHub Actions (`stackchan-duplex-4slot-firmware` is the fallba
 
 3. **Check** on the serial monitor (`idf.py -B build-duplex monitor`): the line
    `Echo reference: 2-slot frame, slot 1, MIC3 gain 30 dB, volume cap 70%`, then
-   `AEC levels: …` once a second. In the Studio (Admin → Creatures → Device →
-   *Listening & firmware*) the robot shows "full duplex" after its first conversation, and the
+   `AEC levels: …` once a second. In the Playkind app (Settings → Robots → the robot →
+   Connection → *Listening & firmware*) the robot shows "full duplex" after its first conversation, and the
    gateway transcript (Diagnostics) starts with `session started · <model> · full duplex`.
    The LED bar in the base tells the state from across the room: green while the robot
    listens, blue while it speaks, off when idle (the stock firmware does this too).
