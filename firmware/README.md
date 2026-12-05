@@ -9,7 +9,7 @@ python3 ./fetch_repos.py
 
 ### Tool Chains
 
-[ESP-IDF v5.5.4](https://docs.espressif.com/projects/esp-idf/en/v5.5.4/esp32s3/index.html)
+[ESP-IDF v6.1](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32s3/index.html)
 
 ### Build
 
@@ -32,3 +32,8 @@ ctest --test-dir build-host-tests --output-on-failure
 ```bash
 idf.py flash
 ```
+
+### Full-duplex test build
+
+One robot can run a variant that cancels the speaker's echo on the robot and keeps listening
+while it speaks (Playkind gateway): `./build_duplex.sh`. See [DUPLEX.md](./DUPLEX.md).
