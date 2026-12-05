@@ -1,5 +1,5 @@
 diff --git a/main/application.cc b/main/application.cc
-index 31de205..50096d8 100644
+index 31de205..6330711 100644
 --- a/main/application.cc
 +++ b/main/application.cc
 @@ -1,4 +1,5 @@
@@ -39,7 +39,23 @@ index 31de205..50096d8 100644
          }
  
          // This will block the loop until the activation is done or timeout
-@@ -725,30 +730,6 @@ void Application::InitializeProtocol() {
+@@ -627,7 +632,14 @@ void Application::InitializeProtocol() {
+                     SetDeviceState(kDeviceStateSpeaking);
+                 });
+             } else if (strcmp(state->valuestring, "stop") == 0) {
+-                Schedule([this]() {
++                // Playkind gateway: "flush" marks a cut (barge-in, stop), not the end of an
++                // answer. Drop the audio still queued, so Robo stops at once; in realtime
++                // mode nothing else would clear it.
++                bool flush = cJSON_IsTrue(cJSON_GetObjectItem(root, "flush"));
++                Schedule([this, flush]() {
++                    if (flush) {
++                        audio_service_.ResetDecoder();
++                    }
+                     if (GetDeviceState() == kDeviceStateSpeaking) {
+                         if (listening_mode_ == kListeningModeManualStop) {
+                             SetDeviceState(kDeviceStateIdle);
+@@ -725,30 +737,6 @@ void Application::InitializeProtocol() {
      protocol_->Start();
  }
  
@@ -70,7 +86,7 @@ index 31de205..50096d8 100644
  void Application::Alert(const char* status, const char* message, const char* emotion,
                          const std::string_view& sound) {
      ESP_LOGW(TAG, "Alert [%s] %s: %s", emotion, status, message);
-@@ -833,6 +814,7 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
+@@ -833,6 +821,7 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
          if (!protocol_->OpenAudioChannel()) {
              // Return to idle so the device is not stuck in the connecting
              // state (not every failure path reports a network error)
@@ -78,7 +94,7 @@ index 31de205..50096d8 100644
              SetDeviceState(kDeviceStateIdle);
              return;
          }
-@@ -970,6 +952,7 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
+@@ -970,6 +959,7 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
              // Return to idle so the device is not stuck in the connecting
              // state (not every failure path reports a network error), and
              // wake word detection is re-enabled by the idle state handler.
@@ -98,6 +114,53 @@ index f2b9a00..68f01d1 100644
      void SetListeningMode(ListeningMode mode);
      ListeningMode GetDefaultListeningMode() const;
      
+diff --git a/main/audio/engines/afe_audio_engine.cc b/main/audio/engines/afe_audio_engine.cc
+index 3823d10..f2a0c40 100644
+--- a/main/audio/engines/afe_audio_engine.cc
++++ b/main/audio/engines/afe_audio_engine.cc
+@@ -148,9 +148,26 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
+     }
+ 
+     afe_config->aec_init = codec_->input_reference();
++#if CONFIG_STACKCHAN_AEC_MODE_FD_HIGH_PERF
++    afe_config->aec_mode = AEC_MODE_FD_HIGH_PERF;
++#else
+     afe_config->aec_mode = AEC_MODE_FD_LOW_COST;
++#endif
++#if CONFIG_STACKCHAN_AEC_NLP_NORMAL
++    afe_config->aec_nlp_level = AEC_NLP_LEVEL_NORMAL;
++#elif CONFIG_STACKCHAN_AEC_NLP_AGGR
++    afe_config->aec_nlp_level = AEC_NLP_LEVEL_AGGR;
++#else
+     afe_config->aec_nlp_level = AEC_NLP_LEVEL_VERYAGGR;
++#endif
++#if CONFIG_STACKCHAN_AEC_NS
++    // No NSNet model in the assets: WebRTC noise suppression needs none.
++    afe_config->ns_init = true;
++    afe_config->ns_model_name = nullptr;
++    afe_config->afe_ns_mode = AFE_NS_MODE_WEBRTC;
++#else
+     afe_config->ns_init = false;
++#endif
+     afe_config->vad_init = kUseAfeForVoiceProcessing;
+     afe_config->vad_mode = VAD_MODE_0;
+     afe_config->vad_min_noise_ms = 100;
+@@ -175,7 +192,15 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
+             afe_config->wakenet_model_name_2 = wakenet_models[1];
+         }
+     }
++#if CONFIG_STACKCHAN_AEC_AGC
++    // Quiet children's voices: lift them towards the target level.
++    afe_config->agc_init = true;
++    afe_config->agc_mode = AFE_AGC_MODE_WEBRTC;
++    afe_config->agc_compression_gain_db = CONFIG_STACKCHAN_AEC_AGC_GAIN_DB;
++    afe_config->agc_target_level_dbfs = CONFIG_STACKCHAN_AEC_AGC_TARGET_DBFS;
++#else
+     afe_config->agc_init = false;
++#endif
+     afe_config->memory_alloc_mode = AFE_MEMORY_ALLOC_MORE_PSRAM;
+ 
+     ESP_LOGI(TAG, "Before AFE create: free=%u min=%u largest=%u",
 diff --git a/main/boards/common/esp_video.cc b/main/boards/common/esp_video.cc
 index 2f31a49..4cf6f63 100644
 --- a/main/boards/common/esp_video.cc
@@ -440,24 +503,38 @@ index 7ee973c..8de99db 100644
      /**
       * WiFi connection timeout callback
 diff --git a/main/boards/m5stack/core-s3/cores3_audio_codec.cc b/main/boards/m5stack/core-s3/cores3_audio_codec.cc
-index 84c4af6..97339c3 100644
+index 84c4af6..db1edf4 100644
 --- a/main/boards/m5stack/core-s3/cores3_audio_codec.cc
 +++ b/main/boards/m5stack/core-s3/cores3_audio_codec.cc
-@@ -1,20 +1,24 @@
+@@ -1,20 +1,38 @@
  #include "cores3_audio_codec.h"
  
 -#include <esp_log.h>
  #include <driver/i2c_master.h>
  #include <driver/i2s_tdm.h>
 +#include <esp_log.h>
++#include <esp_timer.h>
 +#include <algorithm>
 +#include <array>
++#include <cmath>
++#include <cstdlib>
  
  #define TAG "CoreS3AudioCodec"
  
 -CoreS3AudioCodec::CoreS3AudioCodec(void* i2c_master_handle, int input_sample_rate, int output_sample_rate,
 -    gpio_num_t mclk, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din,
 -    uint8_t aw88298_addr, uint8_t es7210_addr, bool input_reference) {
++// StackChan full-duplex test build (Kconfig "StackChan full duplex"): the ES7210 sends
++// four 16-bit TDM slots; slot 0 is MIC1, the reference (the speaker loop on MIC3) is
++// slot 1 unless CONFIG_STACKCHAN_AEC_REF_TDM_SLOT says otherwise.
++#if defined(CONFIG_STACKCHAN_AEC_REF_TDM_SLOT)
++#define CORES3_REF_SLOT CONFIG_STACKCHAN_AEC_REF_TDM_SLOT
++#else
++#define CORES3_REF_SLOT 1
++#endif
++// ES7210 input that carries the speaker loop (gain masks are by mic, not by slot).
++#define CORES3_REF_MIC 2
++
 +CoreS3AudioCodec::CoreS3AudioCodec(void* i2c_master_handle, int input_sample_rate,
 +                                   int output_sample_rate, gpio_num_t mclk, gpio_num_t bclk,
 +                                   gpio_num_t ws, gpio_num_t dout, gpio_num_t din,
@@ -473,7 +550,24 @@ index 84c4af6..97339c3 100644
  
      CreateDuplexChannels(mclk, bclk, ws, dout, din);
  
-@@ -194,7 +198,7 @@ void CoreS3AudioCodec::EnableInput(bool enable) {
+@@ -182,7 +200,16 @@ void CoreS3AudioCodec::CreateDuplexChannels(gpio_num_t mclk, gpio_num_t bclk, gp
+     ESP_LOGI(TAG, "Duplex channels created");
+ }
+ 
++int CoreS3AudioCodec::CapVolume(int volume) {
++#if defined(CONFIG_STACKCHAN_AEC_MAX_VOLUME)
++    return std::min(volume, CONFIG_STACKCHAN_AEC_MAX_VOLUME);
++#else
++    return volume;
++#endif
++}
++
+ void CoreS3AudioCodec::SetOutputVolume(int volume) {
++    volume = CapVolume(volume);
+     ESP_ERROR_CHECK(esp_codec_dev_set_out_vol(output_dev_, volume));
+     AudioCodec::SetOutputVolume(volume);
+ }
+@@ -194,16 +221,24 @@ void CoreS3AudioCodec::EnableInput(bool enable) {
      if (enable) {
          esp_codec_dev_sample_info_t fs = {
              .bits_per_sample = 16,
@@ -482,7 +576,25 @@ index 84c4af6..97339c3 100644
              .channel_mask = ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0),
              .sample_rate = (uint32_t)output_sample_rate_,
              .mclk_multiple = 0,
-@@ -215,9 +219,9 @@ void CoreS3AudioCodec::EnableOutput(bool enable) {
+         };
+         if (input_reference_) {
+-            fs.channel_mask |= ESP_CODEC_DEV_MAKE_CHANNEL_MASK(1);
++            fs.channel_mask |= ESP_CODEC_DEV_MAKE_CHANNEL_MASK(CORES3_REF_SLOT);
+         }
+         ESP_ERROR_CHECK(esp_codec_dev_open(input_dev_, &fs));
+         ESP_ERROR_CHECK(esp_codec_dev_set_in_channel_gain(input_dev_, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0), input_gain_));
++#if defined(CONFIG_STACKCHAN_AEC_REF_GAIN_DB)
++        if (input_reference_) {
++            ESP_ERROR_CHECK(esp_codec_dev_set_in_channel_gain(
++                input_dev_, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(CORES3_REF_MIC), CONFIG_STACKCHAN_AEC_REF_GAIN_DB));
++        }
++        ESP_LOGI(TAG, "Echo reference: 4-slot frame, slot %d, MIC1 gain %.0f dB, MIC3 gain %d dB, volume cap %d%%",
++                 CORES3_REF_SLOT, input_gain_, CONFIG_STACKCHAN_AEC_REF_GAIN_DB, CapVolume(100));
++#endif
+     } else {
+         ESP_ERROR_CHECK(esp_codec_dev_close(input_dev_));
+     }
+@@ -215,16 +250,16 @@ void CoreS3AudioCodec::EnableOutput(bool enable) {
          return;
      }
      if (enable) {
@@ -494,7 +606,23 @@ index 84c4af6..97339c3 100644
              .channel = 1,
              .channel_mask = 0,
              .sample_rate = (uint32_t)output_sample_rate_,
-@@ -239,8 +243,24 @@ int CoreS3AudioCodec::Read(int16_t* dest, int samples) {
+             .mclk_multiple = 0,
+         };
+         ESP_ERROR_CHECK(esp_codec_dev_open(output_dev_, &fs));
+-        ESP_ERROR_CHECK(esp_codec_dev_set_out_vol(output_dev_, output_volume_));
++        ESP_ERROR_CHECK(esp_codec_dev_set_out_vol(output_dev_, CapVolume(output_volume_)));
+     } else {
+         ESP_ERROR_CHECK(esp_codec_dev_close(output_dev_));
+     }
+@@ -234,13 +269,76 @@ void CoreS3AudioCodec::EnableOutput(bool enable) {
+ int CoreS3AudioCodec::Read(int16_t* dest, int samples) {
+     if (input_enabled_) {
+         ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_read(input_dev_, (void*)dest, samples * sizeof(int16_t)));
++#if CONFIG_STACKCHAN_AEC_LEVEL_LOG
++        LogLevels(dest, samples);
++#endif
+     }
+     return samples;
  }
  
  int CoreS3AudioCodec::Write(const int16_t* data, int samples) {
@@ -520,13 +648,93 @@ index 84c4af6..97339c3 100644
 +        written += count;
      }
 -    return samples;
++#if CONFIG_STACKCHAN_AEC_LEVEL_LOG
++    level_played_ += written;
++#endif
 +    return written;
++}
++
++#if CONFIG_STACKCHAN_AEC_LEVEL_LOG
++void CoreS3AudioCodec::LogLevels(const int16_t* data, int samples) {
++    if (input_channels_ < 2) {
++        return;
++    }
++    // Interleaved: [mic, reference] per frame.
++    for (int i = 0; i + 1 < samples; i += 2) {
++        for (int ch = 0; ch < 2; ++ch) {
++            const int v = data[i + ch];
++            level_sum_[ch] += static_cast<int64_t>(v) * v;
++            level_peak_[ch] = std::max(level_peak_[ch], std::abs(v));
++        }
++        level_frames_++;
++    }
++    const int64_t now = esp_timer_get_time();
++    if (level_frames_ == 0 || now - level_last_us_ < 1000000) {
++        return;
++    }
++    const int played_ms = level_played_.exchange(0) * 1000 / output_sample_rate_;
++    const int mic_rms = static_cast<int>(std::sqrt(static_cast<double>(level_sum_[0]) / level_frames_));
++    const int ref_rms = static_cast<int>(std::sqrt(static_cast<double>(level_sum_[1]) / level_frames_));
++    ESP_LOGI(TAG, "AEC levels: mic rms %d peak %d | ref rms %d peak %d | speaker played %d ms",
++             mic_rms, level_peak_[0], ref_rms, level_peak_[1], played_ms);
++    levels_mic_rms_ = mic_rms;
++    levels_mic_peak_ = level_peak_[0];
++    levels_ref_rms_ = ref_rms;
++    levels_ref_peak_ = level_peak_[1];
++    levels_played_ms_ = played_ms;
++    levels_at_ms_ = static_cast<uint32_t>(now / 1000);
++    level_sum_[0] = level_sum_[1] = 0;
++    level_peak_[0] = level_peak_[1] = 0;
++    level_frames_ = 0;
++    level_last_us_ = now;
++}
++
++CoreS3AudioCodec::Levels CoreS3AudioCodec::GetLevels() const {
++    return Levels{levels_mic_rms_.load(), levels_mic_peak_.load(), levels_ref_rms_.load(),
++                  levels_ref_peak_.load(), levels_played_ms_.load(), levels_at_ms_.load()};
  }
++#endif
 diff --git a/main/boards/m5stack/core-s3/cores3_audio_codec.h b/main/boards/m5stack/core-s3/cores3_audio_codec.h
-index 4b034b4..1028e73 100644
+index 4b034b4..56d48fa 100644
 --- a/main/boards/m5stack/core-s3/cores3_audio_codec.h
 +++ b/main/boards/m5stack/core-s3/cores3_audio_codec.h
-@@ -25,8 +25,9 @@ private:
+@@ -3,9 +3,13 @@
+ 
+ #include "audio_codec.h"
+ 
++#include <sdkconfig.h>
+ #include <esp_codec_dev.h>
+ #include <esp_codec_dev_defaults.h>
+ 
++#include <atomic>
++#include <cstdint>
++
+ class CoreS3AudioCodec : public AudioCodec {
+ private:
+     const audio_codec_data_if_t* data_if_ = nullptr;
+@@ -20,18 +24,46 @@ private:
+ 
+     void CreateDuplexChannels(gpio_num_t mclk, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din);
+ 
++    // StackChan full-duplex test build: every volume is capped (speaker next to the mics).
++    static int CapVolume(int volume);
++
++#if CONFIG_STACKCHAN_AEC_LEVEL_LOG
++    // Once a second: how loud the microphone and the echo reference were.
++    int64_t level_sum_[2] = {0, 0};
++    int level_peak_[2] = {0, 0};
++    int level_frames_ = 0;
++    int64_t level_last_us_ = 0;
++    std::atomic<int> level_played_{0};  // speaker samples written since the last line
++    // The last line's numbers, read by GetLevels() from the MCP task (32-bit atomics only).
++    std::atomic<int> levels_mic_rms_{0}, levels_mic_peak_{0}, levels_ref_rms_{0}, levels_ref_peak_{0};
++    std::atomic<int> levels_played_ms_{0};
++    std::atomic<uint32_t> levels_at_ms_{0};
++    void LogLevels(const int16_t* data, int samples);
++#endif
++
+     virtual int Read(int16_t* dest, int samples) override;
+     virtual int Write(const int16_t* data, int samples) override;
  
  public:
      CoreS3AudioCodec(void* i2c_master_handle, int input_sample_rate, int output_sample_rate,
@@ -538,6 +746,21 @@ index 4b034b4..1028e73 100644
      virtual ~CoreS3AudioCodec();
  
      virtual void SetOutputVolume(int volume) override;
+     virtual void EnableInput(bool enable) override;
+     virtual void EnableOutput(bool enable) override;
++
++#if CONFIG_STACKCHAN_AEC_LEVEL_LOG
++    struct Levels {
++        int mic_rms, mic_peak, ref_rms, ref_peak;  // the last second, in 16-bit sample units
++        int played_ms;                              // speaker audio played in that second
++        uint32_t at_ms;                             // esp_timer time of the line in ms, 0 = none yet
++    };
++    // What the level log last printed; the gateway reads it over MCP (self.audio.get_levels).
++    Levels GetLevels() const;
++#endif
+ };
+ 
+ #endif // _BOX_AUDIO_CODEC_H
 diff --git a/main/ota.cc b/main/ota.cc
 index 124d333..5d0c002 100644
 --- a/main/ota.cc
@@ -598,3 +821,18 @@ index eda3fd7..ce17ee5 100644
      bool has_serial_number_ = false;
      bool has_activation_challenge_ = false;
      std::string current_version_;
+diff --git a/main/protocols/websocket_protocol.cc b/main/protocols/websocket_protocol.cc
+index e0e3df9..f201f43 100644
+--- a/main/protocols/websocket_protocol.cc
++++ b/main/protocols/websocket_protocol.cc
+@@ -204,6 +204,10 @@ std::string WebsocketProtocol::GetHelloMessage() {
+     cJSON* features = cJSON_CreateObject();
+ #if CONFIG_USE_SERVER_AEC
+     cJSON_AddBoolToObject(features, "aec", true);
++#endif
++#if CONFIG_USE_DEVICE_AEC
++    // Playkind gateway: this robot cancels its own echo and listens while it speaks.
++    cJSON_AddBoolToObject(features, "device_aec", true);
+ #endif
+     cJSON_AddBoolToObject(features, "mcp", true);
+     cJSON_AddItemToObject(root, "features", features);

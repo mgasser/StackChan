@@ -1,0 +1,29 @@
+# Full-duplex test build for ONE StackChan (Playkind gateway). Applied on top of
+# sdkconfig.defaults by ./build_duplex.sh (STACKCHAN_VARIANT=duplex); the normal
+# build ignores this file.
+#
+# Echo cancellation on the robot: the firmware then listens in "realtime" mode,
+# keeps the microphone on while Robo speaks, and says so in its hello
+# (features.device_aec), so the gateway can give it its full-duplex session.
+CONFIG_USE_AUDIO_PROCESSOR=y
+CONFIG_USE_DEVICE_AEC=y
+CONFIG_USE_SERVER_AEC=n
+
+# The echo reference: M5Stack's 1.6.2 driver captures the speaker loop (ES7210
+# MIC3) in TDM slot 1 of a 4-slot frame. Change the slot only if the level log
+# shows otherwise (./build_duplex.sh --ref-slot N, see firmware/DUPLEX.md).
+CONFIG_STACKCHAN_AEC_REF_TDM_SLOT=1
+CONFIG_STACKCHAN_AEC_REF_GAIN_DB=30
+
+# The 1 W speaker sits next to the microphones: cap the volume.
+CONFIG_STACKCHAN_AEC_MAX_VOLUME=70
+
+# Canceller, suppression, noise suppression, gain control: start with the
+# xiaozhi defaults, then try one change at a time (firmware/DUPLEX.md).
+CONFIG_STACKCHAN_AEC_MODE_FD_LOW_COST=y
+CONFIG_STACKCHAN_AEC_NLP_VERYAGGR=y
+CONFIG_STACKCHAN_AEC_NS=n
+CONFIG_STACKCHAN_AEC_AGC=n
+
+# Mic and reference levels on the serial monitor, once a second, for the test phase.
+CONFIG_STACKCHAN_AEC_LEVEL_LOG=y
